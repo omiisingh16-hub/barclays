@@ -1,0 +1,14 @@
+{
+  "name": "tg-forwarder",
+  "version": "1.0.0",
+  "main": "bot.js",
+  "scripts": {
+    "start": "node bot.js"
+  },
+  "dependencies": {
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "readline-sync": "^1.4.10",
+    "telegram": "^2.26.22"
+  }
+}
