@@ -1,5 +1,7 @@
 "use strict";
 
+let sourceEntity = null;
+
 const { TelegramClient } = require("telegram");
 const { StringSession } = require("telegram/sessions");
 const { NewMessage } = require("telegram/events");
@@ -56,14 +58,17 @@ function addLog(from, text, status) {
 
 // LOGIN
 async function login() {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout,
+  });
   const ask = (q) => new Promise((res) => rl.question(q, res));
 
   const tgClient = new TelegramClient(
     new StringSession(""),
     CONFIG.API_ID,
     CONFIG.API_HASH,
-    { connectionRetries: 5 }
+    { connectionRetries: 5 },
   );
 
   await tgClient.start({
@@ -90,10 +95,10 @@ async function startForwarder() {
   }
 
   client = new TelegramClient(
-    new StringSession(CONFIG.SESSION),   // ✅ ENV SESSION
+    new StringSession(CONFIG.SESSION),
     CONFIG.API_ID,
     CONFIG.API_HASH,
-    { connectionRetries: 5 }
+    { connectionRetries: 5 },
   );
 
   await client.connect();
@@ -101,15 +106,18 @@ async function startForwarder() {
   const me = await client.getMe();
   state.botUsername = me.username || "user";
 
+  // 🔥 MAIN FIX
+  if (state.config.sourceChat) {
+    sourceEntity = await client.getEntity(state.config.sourceChat);
+  }
+
   attachHandler();
   state.isRunning = true;
 }
 
 // HANDLER
 function attachHandler() {
-  client.removeEventHandler(); // purane handler hata
-
-  const { sourceChat } = state.config;
+  client.removeEventHandler();
 
   client.addEventHandler(async (event) => {
     if (!state.config.isActive) return;
@@ -117,11 +125,9 @@ function attachHandler() {
     const msg = event.message;
     if (!msg) return;
 
-    // ✅ SOURCE FILTER (MAIN FIX)
-    if (sourceChat) {
-      const chatId = event.chatId?.toString();
-      if (!chatId.includes(sourceChat.replace("-100", "")) && 
-          event.chat?.username !== sourceChat.replace("@", "")) {
+    // 🔥 PERFECT SOURCE FILTER
+    if (sourceEntity) {
+      if (event.chatId.value !== sourceEntity.id.value) {
         return;
       }
     }
@@ -131,8 +137,10 @@ function attachHandler() {
 
     // keyword filter
     if (state.config.keywords) {
-      const kws = state.config.keywords.split(",").map(k => k.trim().toLowerCase());
-      if (!kws.some(k => text.toLowerCase().includes(k))) {
+      const kws = state.config.keywords
+        .split(",")
+        .map((k) => k.trim().toLowerCase());
+      if (!kws.some((k) => text.toLowerCase().includes(k))) {
         addLog(chat, text, "skipped");
         return;
       }
@@ -144,6 +152,7 @@ function attachHandler() {
           addLog(chat, "[media]", "skipped");
           return;
         }
+
         await client.sendFile(state.config.destChat, {
           file: msg.media,
           caption: text,
@@ -158,7 +167,6 @@ function attachHandler() {
     } catch (e) {
       addLog(chat, text, "failed");
     }
-
   }, new NewMessage({}));
 }
 
@@ -481,7 +489,11 @@ function createServer() {
         let data = "";
         req.on("data", (c) => (data += c));
         req.on("end", () => {
-          try { resolve(JSON.parse(data)); } catch { resolve({}); }
+          try {
+            resolve(JSON.parse(data));
+          } catch {
+            resolve({});
+          }
         });
       });
 
@@ -500,7 +512,14 @@ function createServer() {
       const cfg = await getBody();
       Object.assign(state.config, cfg);
 
-      if (state.isRunning && client) attachHandler();
+      if (state.isRunning && client) {
+        // 🔥 source change hote hi new entity load
+        if (state.config.sourceChat) {
+          sourceEntity = await client.getEntity(state.config.sourceChat);
+        }
+
+        attachHandler();
+      }
 
       res.end(JSON.stringify({ ok: true }));
       return;
