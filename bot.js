@@ -109,6 +109,9 @@ async function startForwarder() {
 function attachHandler() {
   client.removeEventHandler();
 
+  const src = state.config.sourceChat?.trim();
+  if (!src) return; // don't attach if no source configured
+
   client.addEventHandler(async (event) => {
     if (!state.config.isActive) return;
 
@@ -118,7 +121,7 @@ function attachHandler() {
     const text = msg.text || msg.message || "";
     const chat = event.chat?.title || "Unknown";
 
-    // FILTER
+    // FILTER by keywords
     if (state.config.keywords) {
       const kws = state.config.keywords.split(",").map(k => k.trim().toLowerCase());
       if (!kws.some(k => text.toLowerCase().includes(k))) {
@@ -133,19 +136,16 @@ function attachHandler() {
           addLog(chat, "[media]", "skipped");
           return;
         }
-        await client.sendFile(state.config.destChat, {
-          file: msg.media,
-          caption: text,
-        });
+        await client.sendFile(state.config.destChat, { file: msg.media, caption: text });
       } else {
         await client.sendMessage(state.config.destChat, { message: text });
       }
-
       addLog(chat, text || "[media]", "forwarded");
     } catch (e) {
       addLog(chat, text, "failed");
     }
-  }, new NewMessage({}));
+
+  }, new NewMessage({ chats: [src] })); // ✅ sourceChat filter here
 }
 
 function getDashboardHTML() {
