@@ -39,6 +39,7 @@ const state = {
 };
 
 let client = null;
+let resolvedSourceId = null;
 
 // LOGGER
 function addLog(from, text, status) {
@@ -73,12 +74,27 @@ async function login() {
   });
 
   const session = tgClient.session.save();
-
   console.log("\n🔥 COPY THIS SESSION STRING ↓↓↓\n");
   console.log(session);
   console.log("\nPaste in .env as TELEGRAM_SESSION\n");
-
   process.exit(0);
+}
+
+// RESOLVE SOURCE ID — works for groups, supergroups, channels
+async function resolveSource() {
+  const src = state.config.sourceChat?.trim();
+  if (!src) {
+    resolvedSourceId = null;
+    return;
+  }
+  try {
+    const entity = await client.getEntity(src);
+    resolvedSourceId = entity.id?.toString();
+    console.log("✅ Source resolved:", src, "→ ID:", resolvedSourceId);
+  } catch (e) {
+    console.log("❌ Source resolve failed:", e.message);
+    resolvedSourceId = null;
+  }
 }
 
 // START
@@ -90,7 +106,7 @@ async function startForwarder() {
   }
 
   client = new TelegramClient(
-    new StringSession(CONFIG.SESSION),   // ✅ ENV SESSION
+    new StringSession(CONFIG.SESSION),
     CONFIG.API_ID,
     CONFIG.API_HASH,
     { connectionRetries: 5 }
@@ -101,6 +117,7 @@ async function startForwarder() {
   const me = await client.getMe();
   state.botUsername = me.username || "user";
 
+  await resolveSource();
   attachHandler();
   state.isRunning = true;
 }
@@ -109,22 +126,32 @@ async function startForwarder() {
 function attachHandler() {
   client.removeEventHandler();
 
-  const src = state.config.sourceChat?.trim();
-  if (!src) return; // don't attach if no source configured
-
   client.addEventHandler(async (event) => {
     if (!state.config.isActive) return;
 
     const msg = event.message;
     if (!msg) return;
 
-    const text = msg.text || msg.message || "";
-    const chat = event.chat?.title || "Unknown";
+    // ✅ Peer ID extract — works for normal groups, supergroups & channels
+    const msgPeerId =
+      msg.peerId?.channelId?.toString() ||
+      msg.peerId?.chatId?.toString() ||
+      msg.peerId?.userId?.toString();
 
-    // FILTER by keywords
+    // ✅ Source filter — manually check karo
+    if (resolvedSourceId && msgPeerId !== resolvedSourceId) return;
+
+    const text = msg.text || msg.message || "";
+    const chat =
+      event.chat?.title ||
+      msg.peerId?.channelId?.toString() ||
+      msg.peerId?.chatId?.toString() ||
+      "Unknown";
+
+    // Keyword filter
     if (state.config.keywords) {
-      const kws = state.config.keywords.split(",").map(k => k.trim().toLowerCase());
-      if (!kws.some(k => text.toLowerCase().includes(k))) {
+      const kws = state.config.keywords.split(",").map((k) => k.trim().toLowerCase());
+      if (!kws.some((k) => text.toLowerCase().includes(k))) {
         addLog(chat, text, "skipped");
         return;
       }
@@ -136,7 +163,10 @@ function attachHandler() {
           addLog(chat, "[media]", "skipped");
           return;
         }
-        await client.sendFile(state.config.destChat, { file: msg.media, caption: text });
+        await client.sendFile(state.config.destChat, {
+          file: msg.media,
+          caption: text,
+        });
       } else {
         await client.sendMessage(state.config.destChat, { message: text });
       }
@@ -145,7 +175,7 @@ function attachHandler() {
       addLog(chat, text, "failed");
     }
 
-  }, new NewMessage({ chats: [src] })); // ✅ sourceChat filter here
+  }, new NewMessage({}));
 }
 
 function getDashboardHTML() {
@@ -307,10 +337,6 @@ input[type=text]::placeholder{color:var(--dim)}
   let mediaOn  = true;
   let activeOn = false;
 
-  // ✅ KEY FIX: Poll NEVER touches input fields
-  // Fields are only loaded ONCE on page load via /api/state
-  // After that, poll only updates stats, logs, and connection status
-
   async function api(path, method='GET', body=null){
     const o = { method, headers: { 'Content-Type': 'application/json' } };
     if (body) o.body = JSON.stringify(body);
@@ -410,7 +436,6 @@ input[type=text]::placeholder{color:var(--dim)}
     setTimeout(() => t.remove(), 2500);
   }
 
-  // Only updates stats + logs + connection — NEVER fields
   function pollUpdate(data){
     document.getElementById('s-fwd').textContent  = data.stats.forwarded;
     document.getElementById('s-fail').textContent = data.stats.failed;
@@ -426,11 +451,9 @@ input[type=text]::placeholder{color:var(--dim)}
     }
   }
 
-  // Load fields only ONCE on page load
   async function loadFields(){
     try {
       const data = await api('/api/state');
-      // Fill fields only on initial load
       document.getElementById('sourceChat').value = data.config.sourceChat || '';
       document.getElementById('destChat').value   = data.config.destChat   || '';
       document.getElementById('keywords').value   = data.config.keywords   || '';
@@ -447,7 +470,6 @@ input[type=text]::placeholder{color:var(--dim)}
     try { pollUpdate(await api('/api/state')); } catch(e) {}
   }
 
-  // Load fields once, then poll every 3s for stats/logs only
   loadFields();
   setInterval(poll, 3000);
 </script>
@@ -473,7 +495,7 @@ function createServer() {
 
     if (url.pathname === "/") {
       res.setHeader("Content-Type", "text/html");
-      res.end(getDashboardHTML()); // UI SAME
+      res.end(getDashboardHTML());
       return;
     }
 
@@ -486,15 +508,23 @@ function createServer() {
       const cfg = await getBody();
       Object.assign(state.config, cfg);
 
-      if (state.isRunning) attachHandler();
+      // Config change hone pe source re-resolve karo
+      if (state.isRunning) {
+        await resolveSource();
+        attachHandler();
+      }
 
       res.end(JSON.stringify({ ok: true }));
       return;
     }
 
     if (url.pathname === "/api/start") {
-      await startForwarder();
-      res.end(JSON.stringify({ ok: true, username: state.botUsername }));
+      try {
+        await startForwarder();
+        res.end(JSON.stringify({ ok: true, username: state.botUsername }));
+      } catch (e) {
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
       return;
     }
 
@@ -512,19 +542,19 @@ function createServer() {
       return;
     }
 
-    res.end("404");
+    res.writeHead(404);
+    res.end("Not found");
   });
 
   server.listen(CONFIG.DASHBOARD_PORT, () => {
-    console.log(`http://localhost:${CONFIG.DASHBOARD_PORT}`);
+    console.log(`✅ Dashboard: http://localhost:${CONFIG.DASHBOARD_PORT}`);
   });
 }
 
 // MAIN
-async function main() {
-  if (process.argv.includes("--login")) return login();
-
+const args = process.argv.slice(2);
+if (args[0] === "login") {
+  login();
+} else {
   createServer();
 }
-
-main();
