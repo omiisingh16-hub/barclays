@@ -80,7 +80,7 @@ async function login() {
   process.exit(0);
 }
 
-// RESOLVE SOURCE ID — works for groups, supergroups, channels
+// RESOLVE SOURCE ID — BigInt safe
 async function resolveSource() {
   const src = state.config.sourceChat?.trim();
   if (!src) {
@@ -89,7 +89,8 @@ async function resolveSource() {
   }
   try {
     const entity = await client.getEntity(src);
-    resolvedSourceId = entity.id?.toString();
+    // ✅ BigInt safe conversion
+    resolvedSourceId = BigInt(entity.id).toString();
     console.log("✅ Source resolved:", src, "→ ID:", resolvedSourceId);
   } catch (e) {
     console.log("❌ Source resolve failed:", e.message);
@@ -114,6 +115,10 @@ async function startForwarder() {
 
   await client.connect();
 
+  // ✅ Dialogs load karo — bina iske gramjs updates miss karta hai
+  await client.getDialogs({ limit: 100 });
+  console.log("✅ Dialogs loaded");
+
   const me = await client.getMe();
   state.botUsername = me.username || "user";
 
@@ -132,20 +137,30 @@ function attachHandler() {
     const msg = event.message;
     if (!msg) return;
 
-    // ✅ Peer ID extract — works for normal groups, supergroups & channels
-    const msgPeerId =
-      msg.peerId?.channelId?.toString() ||
-      msg.peerId?.chatId?.toString() ||
-      msg.peerId?.userId?.toString();
+    // ✅ BigInt safe peer ID extraction
+    let msgPeerId = null;
+    try {
+      if (msg.peerId?.channelId != null) {
+        msgPeerId = BigInt(msg.peerId.channelId).toString();
+      } else if (msg.peerId?.chatId != null) {
+        msgPeerId = BigInt(msg.peerId.chatId).toString();
+      } else if (msg.peerId?.userId != null) {
+        msgPeerId = BigInt(msg.peerId.userId).toString();
+      }
+    } catch (e) {
+      msgPeerId = null;
+    }
 
-    // ✅ Source filter — manually check karo
+    // Debug log — console mein dikhega
+    console.log("📨 Msg from PeerID:", msgPeerId, "| Source ID:", resolvedSourceId);
+
+    // ✅ Source filter
     if (resolvedSourceId && msgPeerId !== resolvedSourceId) return;
 
     const text = msg.text || msg.message || "";
     const chat =
       event.chat?.title ||
-      msg.peerId?.channelId?.toString() ||
-      msg.peerId?.chatId?.toString() ||
+      msgPeerId ||
       "Unknown";
 
     // Keyword filter
@@ -171,11 +186,15 @@ function attachHandler() {
         await client.sendMessage(state.config.destChat, { message: text });
       }
       addLog(chat, text || "[media]", "forwarded");
+      console.log("✅ Forwarded:", text?.slice(0, 60) || "[media]");
     } catch (e) {
       addLog(chat, text, "failed");
+      console.log("❌ Forward failed:", e.message);
     }
 
   }, new NewMessage({}));
+
+  console.log("✅ Handler attached");
 }
 
 function getDashboardHTML() {
