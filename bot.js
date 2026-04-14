@@ -107,7 +107,9 @@ async function startForwarder() {
 
 // HANDLER
 function attachHandler() {
-  client.removeEventHandler();
+  client.removeEventHandler(); // purane handler hata
+
+  const { sourceChat } = state.config;
 
   client.addEventHandler(async (event) => {
     if (!state.config.isActive) return;
@@ -115,10 +117,19 @@ function attachHandler() {
     const msg = event.message;
     if (!msg) return;
 
-    const text = msg.text || msg.message || "";
-    const chat = event.chat?.title || "Unknown";
+    // ✅ SOURCE FILTER (MAIN FIX)
+    if (sourceChat) {
+      const chatId = event.chatId?.toString();
+      if (!chatId.includes(sourceChat.replace("-100", "")) && 
+          event.chat?.username !== sourceChat.replace("@", "")) {
+        return;
+      }
+    }
 
-    // FILTER
+    const text = msg.text || msg.message || "";
+    const chat = event.chat?.title || event.chat?.username || "Unknown";
+
+    // keyword filter
     if (state.config.keywords) {
       const kws = state.config.keywords.split(",").map(k => k.trim().toLowerCase());
       if (!kws.some(k => text.toLowerCase().includes(k))) {
@@ -138,13 +149,16 @@ function attachHandler() {
           caption: text,
         });
       } else {
-        await client.sendMessage(state.config.destChat, { message: text });
+        await client.sendMessage(state.config.destChat, {
+          message: text,
+        });
       }
 
       addLog(chat, text || "[media]", "forwarded");
     } catch (e) {
       addLog(chat, text, "failed");
     }
+
   }, new NewMessage({}));
 }
 
@@ -486,7 +500,7 @@ function createServer() {
       const cfg = await getBody();
       Object.assign(state.config, cfg);
 
-      if (state.isRunning) attachHandler();
+      if (state.isRunning && client) attachHandler();
 
       res.end(JSON.stringify({ ok: true }));
       return;
